@@ -96,6 +96,7 @@ Run `./build.sh all` and `./build.sh test` before every pull request.
 |---|---|
 | `docs/ARCHITECTURE.md` | How the daemon and the plugin work |
 | `docs/HEAD-UNIT.md` | Hardware, paths, switches, install and rollback |
+| `docs/PLUGIN-GUARD.md` | Persistent lifecycle journal, build proof and the two restart guards |
 | `docs/BACKLOG.md` | Known problems and open work |
 
 ## Contributing
