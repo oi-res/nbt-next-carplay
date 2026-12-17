@@ -90,6 +90,12 @@ const unsigned kMdlMic=745, kMdlName=750, kMdlActive=751, kMdlPin=752, kMdlDev=7
 const unsigned kCmpFirst=800, kCmpCount=60;
 const unsigned kCmpName=800, kCmpActive=803, kCmpNone=804, kCmpDisconnect=805, kCmpSaved=807, kCmpDev=810, kCmpMicCar=833, kCmpPairName=840, kCmpPin=841;
 const int kDevs=8;
+const char* const kBuildId="guard-v2-2026.12.16";
+#ifdef NBT_GUARD_TEST
+const unsigned kProofSeconds=2, kCpdStableSeconds=3;
+#else
+const unsigned kProofSeconds=45, kCpdStableSeconds=180;
+#endif
 const unsigned kEvPoolFirst=200, kEvPoolCount=500, kEvPoolUses=1;
 const unsigned kEvPriority=190;
 const long long kKeptKeyMs=2000;
@@ -118,6 +124,18 @@ void plogv(const char* what,int a=0) {
     if(n>0&&write(fd,line,(size_t)n)<0){}
     close(fd);
 }
+void jlog(const char* event,int value=0) {
+    int fd=open("/var/carplay.log",O_WRONLY|O_CREAT|O_APPEND,0644);
+    if(fd<0)return;
+    struct timespec rtc,mono;
+    clock_gettime(CLOCK_REALTIME,&rtc);
+    clock_gettime(CLOCK_MONOTONIC,&mono);
+    char line[320];
+    int n=snprintf(line,sizeof(line),"journal-v2 rtc=%lld.%03ld mono=%lld.%03ld pid=%ld event=%s value=%d\n",
+            (long long)rtc.tv_sec,rtc.tv_nsec/1000000,(long long)mono.tv_sec,mono.tv_nsec/1000000,(long)getpid(),event,value);
+    if(n>0&&write(fd,line,(size_t)n)<0){}
+    close(fd);
+}
 bool live() { return access(kLive,F_OK)==0; }
 bool keptKey() {
     char b[24];
@@ -130,27 +148,48 @@ bool keptKey() {
     const long long age=now_ms()-atoll(b);
     return age>=0&&age<=kKeptKeyMs;
 }
-int readBoots() {
-    char p[160],b[16]; snprintf(p,sizeof(p),"%s/boots",kDir);
+void statePath(char* p,size_t cap,const char* name) { snprintf(p,cap,"%s/%s",kDir,name); }
+int readCounter(const char* name) {
+    char p[160],b[16]; statePath(p,sizeof(p),name);
     int fd=open(p,O_RDONLY); if(fd<0)return 0;
     ssize_t n=read(fd,b,sizeof(b)-1); close(fd); if(n<=0)return 0; b[n]=0; return atoi(b);
 }
-void writeBoots(int v) {
-    char p[160],b[16]; snprintf(p,sizeof(p),"%s/boots",kDir);
-    int fd=open(p,O_WRONLY|O_CREAT|O_TRUNC,0644); if(fd<0)return;
-    int n=snprintf(b,sizeof(b),"%d\n",v); if(write(fd,b,(size_t)n)<0){} close(fd);
+bool writeState(const char* name,const char* value) {
+    char p[160],tmp[160]; statePath(p,sizeof(p),name); statePath(tmp,sizeof(tmp),name);
+    size_t len=strlen(p); if(len+5>sizeof(tmp))return false; memcpy(tmp+len,".tmp",5);
+    int fd=open(tmp,O_WRONLY|O_CREAT|O_TRUNC,0644); if(fd<0)return false;
+    const size_t n=strlen(value); const bool ok=write(fd,value,n)==(ssize_t)n;
+    close(fd);
+    if(ok&&rename(tmp,p)==0)return true;
+    unlink(tmp); return false;
 }
-void launchCpd() {
+bool writeCounter(const char* name,int value) {
+    char b[16]; snprintf(b,sizeof(b),"%d\n",value); return writeState(name,b);
+}
+int readBoots() { return readCounter("boots"); }
+void writeBoots(int v) { writeCounter("boots",v); }
+bool buildProven() {
+    char p[160],b[96]; statePath(p,sizeof(p),"proven");
+    int fd=open(p,O_RDONLY); if(fd<0)return false;
+    ssize_t n=read(fd,b,sizeof(b)-1); close(fd); if(n<=0)return false;
+    b[n]=0;
+    while(n>0&&(b[n-1]=='\n'||b[n-1]=='\r'||b[n-1]==' '||b[n-1]=='\t'))b[--n]=0;
+    return !strcmp(b,kBuildId);
+}
+bool writeProven() {
+    char b[96]; snprintf(b,sizeof(b),"%s\n",kBuildId); return writeState("proven",b);
+}
+int launchCpd() {
 #ifdef __QNXNTO__
     const char* const bin="/fs/sda0/carplay/cpd";
     { struct stat st; if(stat("/var/carplay.log",&st)==0&&st.st_size>1024*1024){truncate("/var/carplay.log",0);plog("log over 1 MB, emptied");} }
     char p[160]; snprintf(p,sizeof(p),"%s/nostart",kDir);
-    if(access(p,F_OK)==0){plog("cpd not started: 'nostart' file");return;}
-    if(access("/var/carplay_off",F_OK)==0){plog("cpd not started: /var/carplay_off");return;}
-    if(access(bin,X_OK)!=0){plog("cpd not started: no binary");return;}
+    if(access(p,F_OK)==0){plog("cpd not started: 'nostart' file");return -1;}
+    if(access("/var/carplay_off",F_OK)==0){plog("cpd not started: /var/carplay_off");return -1;}
+    if(access(bin,X_OK)!=0){plog("cpd not started: no binary");return -1;}
     int nul=open("/dev/null",O_RDONLY);
     int log=open("/var/carplay.log",O_WRONLY|O_CREAT|O_APPEND,0644);
-    if(nul<0||log<0){if(nul>=0)close(nul);if(log>=0)close(log);plog("cpd not started: cannot open log");return;}
+    if(nul<0||log<0){if(nul>=0)close(nul);if(log>=0)close(log);plog("cpd not started: cannot open log");return -1;}
     int fdmap[3]={nul,log,log};
     struct inheritance inh;
     memset(&inh,0,sizeof(inh));
@@ -163,6 +202,9 @@ void launchCpd() {
     pid_t pid=spawn(bin,3,fdmap,&inh,argv,envp);
     close(nul);close(log);
     plog("cpd started from the plugin, pid",(int)pid);
+    return (int)pid;
+#else
+    return 1;
 #endif
 }
 bool g_restartAsked=false;
@@ -203,7 +245,63 @@ bool restartGoFocus(void*,const bmw::Parcel& p) {
     restartNbt();
     return true;
 }
-void* bootOkThread(void*) { launchCpd(); sleep(45); writeBoots(0); plog("start survived 45 s, counter cleared"); return 0; }
+bool created=false;
+volatile unsigned long g_lifecycle=0;
+bool lifecycleCurrent(unsigned long ticket) { return created&&g_lifecycle==ticket; }
+void countPhoneSession(bool& phoneSeen) {
+    if(phoneSeen||!live())return;
+    phoneSeen=true;
+    const int value=readCounter("cpd-boots")+1;
+    writeCounter("cpd-boots",value);
+    jlog("cpd phone session start counted",value);
+}
+void* bootOkThread(void* arg) {
+    const unsigned long ticket=(unsigned long)(uintptr_t)arg;
+    jlog("boot monitor started",0);
+    if(!lifecycleCurrent(ticket))return 0;
+    jlog("cpd launch requested",0);
+    const int previous=readCounter("cpd-boots");
+    jlog("cpd previous restart count",previous);
+    if(previous>=3){
+        jlog("cpd start refused by restart guard",previous);
+        writeCounter("cpd-boots",0);
+        jlog("cpd restart counter rearmed",0);
+    }else{
+        const int pid=launchCpd();
+        if(pid>0)jlog("cpd started from the plugin, pid",pid);
+        else jlog("cpd launch failed",pid);
+    }
+    bool phoneSeen=false;
+    for(unsigned elapsed=0;elapsed<kProofSeconds;++elapsed){
+        countPhoneSession(phoneSeen);
+        sleep(1);
+        if(!lifecycleCurrent(ticket))return 0;
+    }
+    if(buildProven())jlog("proven build survived 45 s",0);
+    else{
+        const bool ok=writeProven();
+        jlog("version marked proven",ok?1:0);
+    }
+    writeBoots(0);
+    jlog("start survived 45 s, counter now",readBoots());
+    bool stableStarted=false;
+    long long stableSince=0;
+    while(lifecycleCurrent(ticket)){
+        const bool cur=live();
+        countPhoneSession(phoneSeen);
+        if(phoneSeen){
+            if(!cur)stableStarted=false;
+            else if(!stableStarted){stableStarted=true;stableSince=now_ms();jlog("cpd stable timer started",0);}
+            if(stableStarted&&now_ms()-stableSince>=(long long)kCpdStableSeconds*1000){
+                writeCounter("cpd-boots",0);
+                jlog("cpd restart counter cleared",0);
+                return 0;
+            }
+        }
+        sleep(1);
+    }
+    return 0;
+}
 bool noAuto() { char p[160]; snprintf(p,sizeof(p),"%s/noauto",kDir); return access(p,F_OK)==0; }
 bool disabled() { char p[160]; snprintf(p,sizeof(p),"%s/off",kDir); return access(p,F_OK)==0; }
 
@@ -670,16 +768,25 @@ public:
     }
 };
 CdsSubscribe g_cds;
-bool created=false;
 bmw::IPluginApp* create(bmw::IDispatcher& d,const char* name,const bmw::Bundle& p,const bmw::Bundle& c) {
     if(created)return 0;
+    jlog("create entered",0);
     unlink(kHold);
-    if(disabled()){plog("disabled by the 'off' file");return 0;}
+    if(disabled()){jlog("disabled by the off file",0);plog("disabled by the 'off' file");return 0;}
     int boots=readBoots();
-    if(boots>=3){plog("three short HMI runs in a row: plugin stays off (remove 'boots' to try again)",boots);return 0;}
-    writeBoots(boots+1);
-    plog("create, start count",boots+1);
+    jlog("previous start count",boots);
+    const bool proven=buildProven();
+    jlog("build already proven",proven?1:0);
+    if(proven)jlog("proven build: menu protection bypassed",0);
+    else{
+        if(boots>=3){jlog("start refused by menu protection",boots);plog("three short HMI runs in a row: plugin stays off (remove 'boots' to try again)",boots);return 0;}
+        writeBoots(boots+1);
+        jlog("start count written",boots+1);
+        plog("create, start count",boots+1);
+    }
+    const int startValue=proven?0:boots+1;
     bmw::PluginApp* app=new bmw::PluginApp(d,bmw::BasicString<char>(name),p,c);
+    jlog("plugin app constructed",startValue);
     entry.app=app;entry.stopping=false;entry.polling=false;
     entry.checker.e=&entry;entry.checker.pending=false;entry.checker.again=false;entry.buttonShown=-1;entry.prioritySet=false;entry.popupCloseAgain=false;
     entry.entryFocused=entry.holdFocused=entry.holdVisible=false;
@@ -732,15 +839,19 @@ bmw::IPluginApp* create(bmw::IDispatcher& d,const char* name,const bmw::Bundle& 
         }
     }
     {
+        const unsigned long ticket=++g_lifecycle;
         pthread_attr_t at; pthread_t th;
         pthread_attr_init(&at); pthread_attr_setdetachstate(&at,PTHREAD_CREATE_DETACHED);
-        pthread_create(&th,&at,bootOkThread,0);
+        const int rc=pthread_create(&th,&at,bootOkThread,(void*)(uintptr_t)ticket);
+        jlog("boot monitor thread create result",rc);
         pthread_attr_destroy(&at);
     }
     return reinterpret_cast<bmw::IPluginApp*>(app);
 }
 void destroy(bmw::IPluginApp* p) {
     if(!created)return;
+    jlog("destroy entered",0);
+    ++g_lifecycle;
     entry.stopping=true;
     unlink(kHold);
     entry.pairStop("adapter: pairing stopped, plugin stops");
@@ -748,6 +859,7 @@ void destroy(bmw::IPluginApp* p) {
     delete reinterpret_cast<bmw::PluginApp*>(p);
     entry.app=0;
     created=false;
+    jlog("destroy completed",0);
 }
 }
 struct PluginAppInfo {
