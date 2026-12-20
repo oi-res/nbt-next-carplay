@@ -21,6 +21,7 @@ Two parts run on the head unit: the daemon `cpd` and the HMI plugin `libNbtCarPl
 - Texture upload costs about 17 ns per byte by any route, so frames stay YUV and as few bytes as possible are uploaded.
 - Frames sent as WAL sprites crash the NVIDIA driver. Do not go back to sprites.
 - The rear camera window is 1052 (`cam=1052`): while it is visible the CarPlay window is hidden.
+- The hardware input gate pauses H.264 writes while CarPlay is hidden, clears queued packets and resumes only with an IDR frame. Camera/PDC returns may recreate the stream early in `PREOPEN`, but the WAL window stays invisible and its viewport is masked until the hold page has focus and the first IDR has settled. The original stream-closing behavior for camera/PDC is preserved. See [VIDEO-RETURN.md](VIDEO-RETURN.md).
 
 ### Audio
 
@@ -72,9 +73,10 @@ Two parts run on the head unit: the daemon `cpd` and the HMI plugin `libNbtCarPl
 | `cpd-leave` | daemon | A key that leaves CarPlay was pressed |
 | `cpd-rehold` | daemon | Time stamp of the last key CarPlay keeps: return to the hold page if it is lost within 2 s |
 | `cpd-show` | daemon | The camera is gone and CarPlay was on screen before it |
+| `cpd-preopen` | plugin | Persistent `0`/`1` level requesting or cancelling early hidden recreation after camera/PDC |
 | `cpd-adapter` | daemon | Adapter name, microphone, pairing state, active and saved phones |
 | `cpd.cmd` | plugin | One command word for the daemon, removed when read |
 
 ## Tests
 
-`./build.sh test` runs the daemon checks, then builds the plugin for the host against a fake framework (`plugin/test/harness.cpp`) and plays focus, key, camera and parking scenarios in real time. A second plugin harness (`plugin/test/guard_harness.cpp`) checks the lifecycle journal, build proof and both restart guards with shortened test intervals.
+`./build.sh test` runs the daemon checks, including the video gate and PREOPEN policy, then builds the plugin for the host against a fake framework (`plugin/test/harness.cpp`) and plays focus, key, camera and parking scenarios in real time. A second plugin harness (`plugin/test/guard_harness.cpp`) checks the lifecycle journal, build proof and both restart guards with shortened test intervals.

@@ -60,13 +60,16 @@ static std::string cmd(){ char b[128]; FILE* f=fopen(CM,"r"); if(!f)return ""; s
 
 static const char* L="/dev/shmem/cpd-live"; static const char* H="/dev/shmem/cpd-hold"; static const char* R="/dev/shmem/cpd-rehold";
 static const char* LV="/dev/shmem/cpd-leave"; static const char* SH="/dev/shmem/cpd-show";
+static const char* PO="/dev/shmem/cpd-preopen";
+static const char* POT="/dev/shmem/cpd-preopen.new";
 static void mk(const char* p){ fclose(fopen(p,"w")); }
+static std::string slurp(const char* p){ char b[32]; FILE* f=fopen(p,"r"); if(!f)return ""; size_t n=fread(b,1,sizeof(b)-1,f); fclose(f); return std::string(b,n); }
 static void stamp(long long off){ FILE* f=fopen(R,"w"); fprintf(f,"%lld\n",bmw::ms()+off); fclose(f); }
 static bool has(const char* p){ return access(p,F_OK)==0; }
 static int bad=0;
 static void ck(bool ok,const char* what){ printf("%s: %s\n",ok?"ok  ":"FAIL",what); if(!ok)bad=1; }
 int main(){
-  unlink(L); unlink(H); unlink(R); unlink(LV); unlink(SH); unlink("/dev/shmem/cpd-plugin.log"); unlink(AD); unlink(CM);
+  unlink(L); unlink(H); unlink(R); unlink(LV); unlink(SH); unlink(PO); unlink(POT); unlink("/dev/shmem/cpd-plugin.log"); unlink(AD); unlink(CM);
   const char* MC="/var/opt/hmi/data/rw/Plugins/NbtCarPlay/miccar"; unlink(MC); unlink("/var/opt/hmi/data/rw/Plugins/NbtCarPlay/boots");
   bmw::IPluginApp* a=pluginAppInfo.create(*(bmw::IDispatcher*)0,"x",*(bmw::Bundle*)0,*(bmw::Bundle*)0);
   pump(6500); ck(bmw::events.empty(),"no event without a session");
@@ -101,13 +104,19 @@ int main(){
   ck(bmw::events.size()==3,"new session: one automatic event");
   focus(13,true); pump(600); focus(13,false); pump(600); ck(!has(H),"camera took the screen: hidden");
   size_t n0=bmw::events.size(); mk(SH); pump(1500); ck(bmw::events.size()>=n0+1,"camera gone: event");
-  focus(13,true); pump(600); mk(LV); focus(13,false); pump(600); size_t nc=bmw::events.size(); mk(SH); pump(1500);
+  ck(slurp(PO)=="1","camera gone with return wanted: early preopen requested");
+  focus(13,true); pump(600); unlink(PO); mk(LV); focus(13,false); pump(600); size_t nc=bmw::events.size(); mk(SH); pump(1500);
   ck(bmw::events.size()==nc,"camera gone after MENU: no return");
+  ck(slurp(PO)!="1","camera gone after MENU: no early preopen");
   focus(10,true); pump(300); focus(10,false);
   focus(13,true); pump(600); ck(has(H),"held before the parking view");
   pdc(1); pump(300); ck(!has(H),"parking view: hidden");
+  ck(slurp(PO)=="0","parking view on: preopen cancelled");
+  ck(!has(POT),"preopen signal: no temporary rename file");
   pump(1500); ck(!has(H),"parking view: stays hidden while the hold page has the focus");
   pdc(2); pump(700); ck(has(H),"parking view off: shown again");
+  ck(slurp(PO)=="1","parking view off: early preopen requested before the return");
+  ck(!has(POT),"preopen signal: direct one-byte update leaves no temporary file");
   size_t n1=bmw::events.size();
   pdc(1); pump(100); focus(13,false); pump(4000); ck(bmw::events.size()==n1&&!has(H),"parking view took the page: no event, hidden");
   const char* HK="/dev/shmem/cpd-hmikey"; unlink(HK);
@@ -194,5 +203,5 @@ int main(){
   focus(731,false); focus(730,true); focus(730,false); focus(731,true); ck(cmd()=="factory","question then confirm: factory reset asked");
   focus(731,false); focus(731,true); ck(cmd()=="","reset page again without a new question: nothing");
   focus(731,false); unlink(AD);
-  pluginAppInfo.destroy(a); unlink(L); unlink(H); unlink(R); unlink(LV); unlink(SH);
+  pluginAppInfo.destroy(a); unlink(L); unlink(H); unlink(R); unlink(LV); unlink(SH); unlink(PO);
   puts(bad?"RESULT: FAIL":"RESULT: PASS"); return bad; }

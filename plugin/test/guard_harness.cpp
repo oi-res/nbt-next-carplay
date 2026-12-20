@@ -70,7 +70,7 @@ static bool waitNumber(const char* name,int value,int timeoutMs){
   char b[24]; snprintf(b,sizeof(b),"%d\n",value); return waitState(name,b,timeoutMs);
 }
 static bool waitLog(const char* event,int timeoutMs=3000){ return waitText("/var/carplay.log",event,timeoutMs); }
-static void proven(){ putState("proven","guard-v2-2026.12.16\n"); }
+static void proven(){ putState("proven","preopen-v2-2026.12.19\n"); }
 int main(){
   prepare();
   clean();
@@ -85,7 +85,7 @@ int main(){
   clean();
   bmw::IPluginApp* app=start();
   ck(app!=0,"proof session creates the plugin");
-  ck(waitState("proven","guard-v2-2026.12.16",5000),"stable start writes the build marker");
+  ck(waitState("proven","preopen-v2-2026.12.19",5000),"stable start writes the build marker");
   ck(waitNumber("boots",0,3000),"stable start clears boots");
   ck(waitLog("event=version marked proven value=1"),"proof event is journaled");
   stop(app);

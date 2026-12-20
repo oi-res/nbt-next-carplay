@@ -4,7 +4,7 @@ The plugin has two independent guards. The menu guard applies only to a build th
 
 ## Build proof and the menu guard
 
-The current build identifier is `guard-v2-2026.12.16`.
+The current build identifier is `preopen-v2-2026.12.19`.
 
 - On every create the plugin reads `boots` and the `proven` marker.
 - If the marker contains another build identifier or is absent, the plugin increments `boots`. At `boots >= 3`, plugin creation is refused and the CarPlay menu stays unavailable, as in the original guard.

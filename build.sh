@@ -47,6 +47,10 @@ plugin_guard_test() {
 }
 
 daemon_test() {
+    g++ -O1 -Wall -Wextra -o "$OUT/video_gate_test" "$ROOT/daemon/test/video_gate_test.cpp"
+    "$OUT/video_gate_test"
+    g++ -O1 -Wall -Wextra -o "$OUT/preopen_policy_test" "$ROOT/daemon/test/preopen_policy_test.cpp"
+    "$OUT/preopen_policy_test"
     g++ -O1 -Wall -o "$OUT/amix_test" "$ROOT/daemon/test/amix_test.cpp"
     "$OUT/amix_test"
     g++ -O2 -Wall -o "$OUT/ares_test" "$ROOT/daemon/test/ares_test.cpp"

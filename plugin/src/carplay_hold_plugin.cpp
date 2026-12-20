@@ -3,6 +3,7 @@
 // Required Notice: Copyright (c) 2026 the NBT Android Auto contributors
 // Required Notice: Copyright (c) 2026 nanaisu - NBT-AAD (https://github.com/Sq00ky/Supra-iDrive6-Android-Auto)
 #include <stdint.h>
+#include <errno.h>
 #include <fcntl.h>
 #include <unistd.h>
 #include <stdio.h>
@@ -76,6 +77,7 @@ const char* const kHold="/dev/shmem/cpd-hold";
 const char* const kLeave="/dev/shmem/cpd-leave";
 const char* const kRehold="/dev/shmem/cpd-rehold";
 const char* const kShow="/dev/shmem/cpd-show";
+const char* const kPreopen="/dev/shmem/cpd-preopen";
 const char* const kNight="/dev/shmem/cpd-night";
 const char* const kHmiKey="/dev/shmem/cpd-hmikey";
 const char* const kAdapter="/dev/shmem/cpd-adapter";
@@ -90,7 +92,7 @@ const unsigned kMdlMic=745, kMdlName=750, kMdlActive=751, kMdlPin=752, kMdlDev=7
 const unsigned kCmpFirst=800, kCmpCount=60;
 const unsigned kCmpName=800, kCmpActive=803, kCmpNone=804, kCmpDisconnect=805, kCmpSaved=807, kCmpDev=810, kCmpMicCar=833, kCmpPairName=840, kCmpPin=841;
 const int kDevs=8;
-const char* const kBuildId="guard-v2-2026.12.16";
+const char* const kBuildId="preopen-v2-2026.12.19";
 #ifdef NBT_GUARD_TEST
 const unsigned kProofSeconds=2, kCpdStableSeconds=3;
 #else
@@ -101,6 +103,20 @@ const unsigned kEvPriority=190;
 const long long kKeptKeyMs=2000;
 enum { kTxtNoPhone=2, kTxtRunning=3, kTxtLoading=10 };
 void touch(const char* path) { int fd=open(path,O_WRONLY|O_CREAT|O_TRUNC,0644); if(fd>=0)close(fd); }
+void plogv(const char* what,int a);
+void preopenSignal(bool on) {
+    // A persistent one-byte level: no rename and no transient empty file.
+    const char value=on?'1':'0';
+    int fd=open(kPreopen,O_WRONLY|O_CREAT,0644);
+    if(fd<0){const int e=errno;plogv("preopen open failed",e);return;}
+    const ssize_t n=write(fd,&value,1);
+    const int writeError=n<0?errno:0;
+    const int closeResult=close(fd);
+    const int closeError=closeResult<0?errno:0;
+    if(n!=1){plogv("preopen write failed",writeError);return;}
+    if(closeResult<0)plogv("preopen close failed",closeError);
+    plogv(on?"preopen requested":"preopen cancelled",0);
+}
 long now_s() { struct timespec t; clock_gettime(CLOCK_MONOTONIC,&t); return (long)t.tv_sec; }
 long long now_ms() { struct timespec t; clock_gettime(CLOCK_MONOTONIC,&t); return (long long)t.tv_sec*1000+t.tv_nsec/1000000; }
 void plog(const char* what,int a=0) {
@@ -544,7 +560,7 @@ public:
     }
     HoldResult back(const char* why) {
         if(!g_back||!live()||holdFocused||g_pdcOn)return kRefused;
-        if(access(kLeave,F_OK)==0){g_back=false;plogv("back dropped: MENU was pressed");return kRefused;}
+        if(access(kLeave,F_OK)==0){g_back=false;preopenSignal(false);plogv("back dropped: MENU was pressed");return kRefused;}
         plog(why);
         return hold("back: hold",false);
     }
@@ -657,7 +673,7 @@ void Checker::run() {
     if(!e||e->stopping||!e->app)return;
     if(e->holdFocused){again=false;return;}
     e->running=live();
-    if(unlink(kLeave)==0){unlink(kRehold);again=false;g_back=false;g_leftByHmi=false;e->hide("check: leave key");return;}
+    if(unlink(kLeave)==0){unlink(kRehold);again=false;g_back=false;g_leftByHmi=false;preopenSignal(false);e->hide("check: leave key");return;}
     if(g_pdcOn){again=false;g_back=true;e->hide("check: parking view");return;}
     const bool kept=again||keptKey();
     again=false;
@@ -687,11 +703,11 @@ void Watcher::run() {
         if(g_pdcOn)g_back=true;
         else if(!e->holdFocused&&access(kLeave,F_OK)!=0&&e->hold("auto: hold")==Entry::kLater)later=true;
     }
-    if(!cur&&prev){g_back=false;g_leftByHmi=false;later=false;}
+    if(!cur&&prev){g_back=false;g_leftByHmi=false;later=false;preopenSignal(false);}
     prev=cur;
     if(unlink(kShow)==0&&cur){
         plogv("camera window closed, parking view on",g_pdcOn?1:0);
-        if(!e->holdFocused){if(g_leftByHmi)g_back=true;if(e->back("camera gone")!=Entry::kRefused)backTries=1;}
+        if(!e->holdFocused){if(g_leftByHmi)g_back=true;if(g_back)preopenSignal(true);if(e->back("camera gone")!=Entry::kRefused)backTries=1;}
     }
     if(later){later=false;if(!e->holdFocused&&!g_pdcOn&&access(kLeave,F_OK)!=0)e->hold("auto: hold");}
     if(g_back&&cur&&!g_pdcOn&&!e->holdFocused&&backTries>0){
@@ -727,6 +743,7 @@ bool onPdc(void*,const bmw::BasicString<unsigned short>& v) {
     char text[64]; cdsText(v,text,sizeof(text));
     const char* d=text; while(*d&&(*d<'0'||*d>'9'))++d;
     const int st=*d?atoi(d):-1;
+    if(st==1)preopenSignal(false);
     static int last=-100;
     if(st==last)return true;
     last=st;
@@ -740,6 +757,7 @@ bool onPdc(void*,const bmw::BasicString<unsigned short>& v) {
         g_pdcOn=false;
         plogv("parking view off, back wanted",g_back?1:0);
         if(g_back&&live()){
+            preopenSignal(true);
             if(entry.holdFocused){g_back=false;touch(kHold);plogv("parking view off: CarPlay shown again");}
             else{plogv("back: asking the HMI");if(entry.back("parking view off")!=Entry::kRefused)entry.watcher.backTries=1;}
         }
@@ -772,6 +790,7 @@ bmw::IPluginApp* create(bmw::IDispatcher& d,const char* name,const bmw::Bundle& 
     if(created)return 0;
     jlog("create entered",0);
     unlink(kHold);
+    unlink(kPreopen);
     if(disabled()){jlog("disabled by the off file",0);plog("disabled by the 'off' file");return 0;}
     int boots=readBoots();
     jlog("previous start count",boots);
@@ -854,6 +873,7 @@ void destroy(bmw::IPluginApp* p) {
     ++g_lifecycle;
     entry.stopping=true;
     unlink(kHold);
+    preopenSignal(false);
     entry.pairStop("adapter: pairing stopped, plugin stops");
     entry.checker.e=0;entry.watcher.e=0;g_cds.app=0;g_ad.app=0;
     delete reinterpret_cast<bmw::PluginApp*>(p);
