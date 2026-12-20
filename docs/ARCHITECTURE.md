@@ -21,6 +21,7 @@ Two parts run on the head unit: the daemon `cpd` and the HMI plugin `libNbtCarPl
 - Texture upload costs about 17 ns per byte by any route, so frames stay YUV and as few bytes as possible are uploaded.
 - Frames sent as WAL sprites crash the NVIDIA driver. Do not go back to sprites.
 - The rear camera window is 1052 (`cam=1052`): while it is visible the CarPlay window is hidden.
+- The hardware input gate pauses H.264 writes while CarPlay is hidden, clears queued packets and resumes only with an IDR frame. Camera/PDC returns may recreate the stream early in `PREOPEN`, but the WAL window stays invisible and its viewport is masked until the hold page has focus and the first IDR has settled. The original stream-closing behavior for camera/PDC is preserved. See [VIDEO-RETURN.md](VIDEO-RETURN.md).
 
 ### Audio
 
@@ -61,7 +62,7 @@ Two parts run on the head unit: the daemon `cpd` and the HMI plugin `libNbtCarPl
 - Pairing starts only when the pairing page is opened from the entry page and stops when that page is left or the entry page gets the focus again. The factory reset follows the restart item: question page first, the action runs on the focus of the page behind "Reset".
 - The "Car" microphone row is shown only while the file `miccar` exists in the plugin's data folder.
 - The plugin starts `cpd` itself about 12 s after the HMI loads it, earlier than `customer.sh`.
-- Safety: three HMI runs in a row shorter than 45 s switch the plugin off (`boots` file).
+- Safety: an unproven build still uses the original three-short-HMI-run guard (`boots`). One 45-second HMI session writes the build identifier to `proven`; that build no longer arms the menu guard. A separate `cpd-boots` counter includes only HMI sessions with `/dev/shmem/cpd-live`. After three such sessions the next HMI session skips only the daemon and rearms the counter, leaving the menu available. A stable phone session clears it after 180 seconds. Lifecycle tickets stop old monitor threads from changing state after `destroy()`. See [PLUGIN-GUARD.md](PLUGIN-GUARD.md).
 
 ### Flag files in `/dev/shmem`
 
@@ -72,9 +73,10 @@ Two parts run on the head unit: the daemon `cpd` and the HMI plugin `libNbtCarPl
 | `cpd-leave` | daemon | A key that leaves CarPlay was pressed |
 | `cpd-rehold` | daemon | Time stamp of the last key CarPlay keeps: return to the hold page if it is lost within 2 s |
 | `cpd-show` | daemon | The camera is gone and CarPlay was on screen before it |
+| `cpd-preopen` | plugin | Persistent `0`/`1` level requesting or cancelling early hidden recreation after camera/PDC |
 | `cpd-adapter` | daemon | Adapter name, microphone, pairing state, active and saved phones |
 | `cpd.cmd` | plugin | One command word for the daemon, removed when read |
 
 ## Tests
 
-`./build.sh test` runs the mixer checks (`daemon/test/amix_test.cpp`), then builds the plugin for the host against a fake framework (`plugin/test/harness.cpp`) and plays focus, key, camera and parking scenarios in real time.
+`./build.sh test` runs the daemon checks, including the video gate and PREOPEN policy, then builds the plugin for the host against a fake framework (`plugin/test/harness.cpp`) and plays focus, key, camera and parking scenarios in real time. A second plugin harness (`plugin/test/guard_harness.cpp`) checks the lifecycle journal, build proof and both restart guards with shortened test intervals.

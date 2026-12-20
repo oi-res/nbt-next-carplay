@@ -31,11 +31,15 @@
 | `off` in the plugin folder | Plugin does nothing |
 | `nostart` in the plugin folder | Plugin does not start `cpd` |
 | `noauto`, `nopdc` in the plugin folder | No automatic show, no parking view handling |
-| `boots` in the plugin folder | Plugin start counter; three short HMI runs in a row switch the plugin off |
+| `boots` in the plugin folder | Start counter of an unproven plugin build; three short HMI runs in a row switch that build off. Cleared after 45 seconds |
+| `proven` in the plugin folder | Identifier of the build that completed one 45-second HMI session. That build bypasses the menu-start guard |
+| `cpd-boots` in the plugin folder | HMI sessions with a phone. After three counted sessions the next HMI session skips only `cpd` and rearms the counter; 180 stable seconds with the phone clear it |
 | `/var/carplay_noasrc` | Old audio path (silent track) instead of the browser source |
 | `/var/carplay_f6` | Audio as a main source: connection F6, input `input_stereo_1`, no silent track. Wins over `carplay_noasrc`. The source is taken when CarPlay comes on screen and again after a key CarPlay keeps |
 | `/var/carplay_hw` | Not needed any more, the hardware path is the default (`hw=0` on the command line turns it off, a missing `nbt_decoder` or `/var/carplay_hwfail` means software drawing). Video through the head unit's own H.264 decoder: the daemon starts `/fs/sda0/carplay/nbt_decoder` once per start of the head unit and pipes the stream to it. No rear camera detection in this mode; the plugin hides CarPlay for the parking view |
 | `/var/carplay_hwfail` | Written by the daemon when the decoder stops reading; while it exists the daemon draws in software |
+
+The lifecycle journal and the exact guard behavior are described in [PLUGIN-GUARD.md](PLUGIN-GUARD.md).
 
 ## Commands
 

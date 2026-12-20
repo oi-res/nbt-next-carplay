@@ -3,6 +3,8 @@ set -e
 ROOT="$(cd "$(dirname "$0")" && pwd)"
 TC="${NBT_TC:-$ROOT/../nbt-toolchain}"
 OUT="$ROOT/out"
+TEST_SHMEM="${NBT_TEST_SHMEM:-/dev/shmem}"
+TEST_VAR="${NBT_TEST_VAR:-/var}"
 [ -x "$TC/qcc.sh" ] || { echo "toolchain not found: $TC (set NBT_TC)"; exit 1; }
 mkdir -p "$OUT"
 
@@ -29,13 +31,26 @@ plugin() {
 }
 
 plugin_test() {
-    mkdir -p /dev/shmem
-    sed '/typedef char InfoSize/d' "$ROOT/plugin/src/carplay_hold_plugin.cpp" > "$OUT/plugin_host.cpp"
-    g++ -O1 -w -rdynamic -o "$OUT/plugin_test" "$ROOT/plugin/test/harness.cpp" "$OUT/plugin_host.cpp" -lpthread -ldl
+    mkdir -p "$TEST_SHMEM"
+    sed -e '/typedef char InfoSize/d' -e "s|/dev/shmem|$TEST_SHMEM|g" -e "s|/var|$TEST_VAR|g" "$ROOT/plugin/src/carplay_hold_plugin.cpp" > "$OUT/plugin_host.cpp"
+    sed -e "s|/dev/shmem|$TEST_SHMEM|g" -e "s|/var|$TEST_VAR|g" "$ROOT/plugin/test/harness.cpp" > "$OUT/harness_host.cpp"
+    g++ -O1 -w -rdynamic -o "$OUT/plugin_test" "$OUT/harness_host.cpp" "$OUT/plugin_host.cpp" -lpthread -ldl
     "$OUT/plugin_test"
 }
 
+plugin_guard_test() {
+    mkdir -p "$TEST_SHMEM"
+    sed -e '/typedef char InfoSize/d' -e "s|/dev/shmem|$TEST_SHMEM|g" -e "s|/var|$TEST_VAR|g" "$ROOT/plugin/src/carplay_hold_plugin.cpp" > "$OUT/plugin_guard_host.cpp"
+    sed -e "s|/dev/shmem|$TEST_SHMEM|g" -e "s|/var|$TEST_VAR|g" "$ROOT/plugin/test/guard_harness.cpp" > "$OUT/guard_harness_host.cpp"
+    g++ -O1 -w -rdynamic -DNBT_GUARD_TEST -o "$OUT/plugin_guard_test" "$OUT/guard_harness_host.cpp" "$OUT/plugin_guard_host.cpp" -lpthread -ldl
+    "$OUT/plugin_guard_test"
+}
+
 daemon_test() {
+    g++ -O1 -Wall -Wextra -o "$OUT/video_gate_test" "$ROOT/daemon/test/video_gate_test.cpp"
+    "$OUT/video_gate_test"
+    g++ -O1 -Wall -Wextra -o "$OUT/preopen_policy_test" "$ROOT/daemon/test/preopen_policy_test.cpp"
+    "$OUT/preopen_policy_test"
     g++ -O1 -Wall -o "$OUT/amix_test" "$ROOT/daemon/test/amix_test.cpp"
     "$OUT/amix_test"
     g++ -O2 -Wall -o "$OUT/ares_test" "$ROOT/daemon/test/ares_test.cpp"
@@ -49,7 +64,7 @@ daemon_test() {
 case "$1" in
     daemon) daemon ;;
     plugin) plugin ;;
-    test) daemon_test; plugin_test ;;
+    test) daemon_test; plugin_test; plugin_guard_test ;;
     all) daemon; plugin ;;
     *) echo "usage: $0 daemon|plugin|test|all"; exit 1 ;;
 esac

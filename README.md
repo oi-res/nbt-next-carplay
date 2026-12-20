@@ -88,6 +88,7 @@ Run `./build.sh all` and `./build.sh test` before every pull request.
 
 - The theme of CarPlay follows the headlights only when the phone connects; the phone ignores a change during a session.
 - With the car microphone the other side of a call can hear their own voice.
+- A brief flash can still occur during CarPlay → PDC; the verified camera/PDC → CarPlay return path is separate.
 - There is no installer yet; the files are copied by hand.
 
 ## Documentation
@@ -96,6 +97,8 @@ Run `./build.sh all` and `./build.sh test` before every pull request.
 |---|---|
 | `docs/ARCHITECTURE.md` | How the daemon and the plugin work |
 | `docs/HEAD-UNIT.md` | Hardware, paths, switches, install and rollback |
+| `docs/PLUGIN-GUARD.md` | Persistent lifecycle journal, build proof and the two restart guards |
+| `docs/VIDEO-RETURN.md` | Hidden H.264 input and safe early recreation for camera/PDC returns |
 | `docs/BACKLOG.md` | Known problems and open work |
 
 ## Contributing

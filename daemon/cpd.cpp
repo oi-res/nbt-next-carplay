@@ -32,6 +32,8 @@ extern "C" {
 #include "ares.h"
 #include "amic.h"
 #include "adapter.h"
+#include "video_gate.h"
+#include "preopen_policy.h"
 #define MAGIC 0x55aa55aaUL
 
 #include <stdarg.h>
@@ -64,6 +66,11 @@ public:
   ~WalApplicationInterface();
   bool createWindow(unsigned long id, void* dpy, void* cfg, KDWindow** win, void** surf, WalListener* l);
   void destroyWindow(unsigned long id);
+};
+class WalHmiInterface {
+public:
+  static WalHmiInterface* createPtr();
+  void setVisible(unsigned long id, bool visible);
 };
 }
 
@@ -527,6 +534,14 @@ static pthread_cond_t  g_vc;
 static pthread_t g_vtid;
 static volatile int g_vdepth = 0;
 static unsigned long g_vdropped = 0, g_vskipped = 0;
+static volatile int g_video_paused = 1;
+static volatile int g_wait_key = 0;
+static long g_video_key_ms = 0;
+static volatile long g_video_idr_ms = 0;
+static unsigned long g_vgated = 0, g_vprekey = 0, g_vqcleared = 0;
+#define VIDEO_KEY_RETRY_MS 1000
+#define PREOPEN_SETTLE_MS 150
+#define PREOPEN_MAX_MS 15000
 
 #define HW_DIR "/dev/shmem/cpd-hw"
 #define HW_BIN "/fs/sda0/carplay/nbt_decoder"
@@ -535,7 +550,14 @@ static char g_hw_dummy[16] = "-236";
 static int g_hw_value_day = 15, g_hw_value_night = 18;
 #define F_NIGHT "/dev/shmem/cpd-night"
 #define F_HMIKEY "/dev/shmem/cpd-hmikey"
+#define F_PREOPEN "/dev/shmem/cpd-preopen"
 static volatile int g_night = 0;
+static wal::WalHmiInterface *g_hw_wal = 0;
+typedef void (*hw_wal_viewport_fn)(wal::WalHmiInterface *, unsigned long, unsigned long, unsigned long, unsigned long, unsigned long);
+typedef void (*hw_wal_unview_fn)(wal::WalHmiInterface *, unsigned long);
+static hw_wal_viewport_fn g_hw_wal_set_viewport = 0;
+static hw_wal_unview_fn g_hw_wal_reset_viewport = 0;
+static int g_hw_wal_masked = 0;
 static int g_msound = -1;
 static char g_hw_bin[96] = HW_BIN;
 static int g_hw_fps = 60;
@@ -556,9 +578,49 @@ static void hw_write(const unsigned char *data, int len){
         return;
     }
 }
-static void vq_push(const unsigned char *data, int len){
-    if(g_hw) g_hw_video_ms = ms_now();
+static void vq_clear_locked(void){
+    g_vqcleared += g_vqt - g_vqh;
+    video_queue_clear(&g_vqh, g_vqt, &g_vdepth);
+}
+static void send_key(unsigned code);
+
+static void video_gate_set(int visible){
+    if(!g_hw) return;
+    const unsigned long cleared_before = g_vqcleared;
     pthread_mutex_lock(&g_vm);
+    const int ask = video_gate_transition(g_hw, &g_video_paused, &g_wait_key, visible);
+    vq_clear_locked();
+    if(ask) g_video_key_ms = ms_now();
+    if(!visible) g_video_idr_ms = 0;
+    pthread_mutex_unlock(&g_vm);
+    if(ask){
+        send_key(12);
+        printf("hw: video input resumed, key frame asked (gated=%lu, queue cleared=%lu)\n",
+               g_vgated, g_vqcleared); fflush(stdout);
+    } else if(!visible){
+        printf("hw: video input paused, %lu queued packets cleared\n",
+               g_vqcleared - cleared_before); fflush(stdout);
+    }
+}
+
+static void vq_push(const unsigned char *data, int len){
+    pthread_mutex_lock(&g_vm);
+    if(g_hw){
+        const int waiting = !g_video_paused && g_wait_key;
+        const int has_idr = waiting ? video_annexb_has_idr(data, len) : 0;
+        if(!video_gate_accept(g_hw, g_video_paused, &g_wait_key, has_idr)){
+            g_vgated++;
+            if(!g_video_paused) g_vprekey++;
+            pthread_mutex_unlock(&g_vm);
+            return;
+        }
+        if(waiting && has_idr){
+            g_video_idr_ms = ms_now();
+            printf("hw: key frame received, video gate open (%lu non-key packets dropped)\n",
+                   g_vprekey); fflush(stdout);
+        }
+        g_hw_video_ms = ms_now();
+    }
     if(g_vqt - g_vqh >= VQN){ g_vdropped++; pthread_mutex_unlock(&g_vm); return; }
     VSlot *sl = &g_vq[g_vqt % VQN];
     if(sl->cap < len){
@@ -572,8 +634,6 @@ static void vq_push(const unsigned char *data, int len){
     pthread_cond_signal(&g_vc);
     pthread_mutex_unlock(&g_vm);
 }
-
-static void send_key(unsigned code);
 
 extern "C" {
 int  kdInitializeNV(void);
@@ -1134,8 +1194,40 @@ static int g_hw_show_s = 40;
 static void hw_evidence(void){
     if(system("(tail -25 /var/carplay_dec.log | sed 's/^/dec: /'; sloginfo 2>/dev/null | grep -E 'NEW STREAM|processEventClosed|NEW WINDOW.[0-9]' | tail -8 | cut -c1-230 | sed 's/^/slog: /') 2>/dev/null &") != 0){}
 }
+static int hw_wal_visible(int visible){
+    if(!g_hw_wal) return 0;
+    g_hw_wal->setVisible(WIN_ID, visible != 0);
+    return 1;
+}
+static int hw_wal_mask_supported(void){
+    return nbt_preopen_mask_supported(g_hw_wal != 0, g_hw_wal_set_viewport != 0, g_hw_wal_reset_viewport != 0);
+}
+static int hw_wal_mask(int on){
+    if(on){
+        if(!hw_wal_mask_supported()) return 0;
+        /* A non-zero 1x1 clip avoids full-screen frames without a zero-sized
+         * viewport. The original decoder does not call setViewport. */
+        g_hw_wal_set_viewport(g_hw_wal, WIN_ID, 0, 0, 1, 1);
+        g_hw_wal_masked = 1;
+        return 1;
+    }
+    if(g_hw_wal_masked && g_hw_wal && g_hw_wal_reset_viewport)
+        g_hw_wal_reset_viewport(g_hw_wal, WIN_ID);
+    g_hw_wal_masked = 0;
+    return 1;
+}
+static int hw_preopen_request(void){
+    char b[8];
+    const int fd = open(F_PREOPEN, O_RDONLY);
+    if(fd < 0) return 0;
+    const int n = (int)read(fd, b, sizeof(b) - 1);
+    close(fd);
+    return n > 0 && b[0] == '1';
+}
 static void *hw_ctl_thread(void *){
-    int shown = -1, live = -1, asked = 0, live_file = 0, gate_said = 0, stall_said = 0; long last_state = 0, nudged = 0;
+    int state = NBT_PREOPEN_HIDDEN, live = -1, asked = 0, live_file = 0, gate_said = 0, stall_said = 0;
+    int preopen_masked = 0;
+    long last_state = 0, nudged = 0, preopen_since = 0, last_mask = 0;
     while(!g_quit){
         const long t = ms_now();
         const int l = g_hw_live, open_gate = t >= g_hw_show_s * 1000L;
@@ -1143,11 +1235,67 @@ static void *hw_ctl_thread(void *){
         if(l && open_gate && !live_file){ live_file = 1; ftouch(F_LIVE); unlink(F_LOADING); }
         if(!l) live_file = 0;
         const int want = g_grab && l && open_gate;
-        if(want != shown){ shown = want; if(want) unlink(HW_DIR "/hidden"); else ftouch(HW_DIR "/hidden");
-            printf("hw: picture %s\n", want ? "wanted" : "hidden"); fflush(stdout); }
+        int request = hw_preopen_request();
+        if(state == NBT_PREOPEN_OPENING && !want && request && t - preopen_since >= PREOPEN_MAX_MS){
+            unlink(F_PREOPEN);
+            request = 0;
+            printf("hw: preopen timed out without the hold page, returning to hidden\n"); fflush(stdout);
+        }
+        const int ready = !g_video_paused && !g_wait_key && g_video_idr_ms &&
+                          t - g_video_idr_ms >= PREOPEN_SETTLE_MS;
+        const int next = nbt_preopen_next(state, want, l, open_gate, request, ready, g_hw_wal != 0);
+        if(next != state){
+            const int previous = state;
+            state = next;
+            if(state == NBT_PREOPEN_HIDDEN){
+                if(previous != NBT_PREOPEN_HIDDEN) hw_wal_visible(0);
+                video_gate_set(0);
+                ftouch(HW_DIR "/hidden");
+                hw_wal_mask(0); preopen_masked = 0;
+            }else if(state == NBT_PREOPEN_OPENING){
+                preopen_since = t;
+                preopen_masked = hw_wal_mask(1); last_mask = t;
+                hw_wal_visible(0);
+                printf("hw: preopen viewport %s\n", preopen_masked ? "masked to 1x1" : "unavailable, visibility-only fallback");
+                unlink(HW_DIR "/hidden");
+                video_gate_set(1);
+            }else{
+                if(previous == NBT_PREOPEN_OPENING){
+                    hw_wal_mask(0); preopen_masked = 0;
+                    printf("hw: preopen viewport restored\n");
+                    hw_wal_visible(1);
+                }else { hw_wal_mask(0); unlink(HW_DIR "/hidden"); video_gate_set(1); }
+                unlink(F_PREOPEN);
+            }
+            printf("hw: picture %s%s\n", state == NBT_PREOPEN_HIDDEN ? "hidden" :
+                   state == NBT_PREOPEN_OPENING ? "preopen, WAL window held invisible" : "wanted",
+                   previous == NBT_PREOPEN_OPENING && state == NBT_PREOPEN_HIDDEN ? ", preopen cancelled" :
+                   previous == NBT_PREOPEN_OPENING && state == NBT_PREOPEN_SHOWN ? ", preopen ready, WAL window shown" : "");
+            fflush(stdout);
+        }
+        /* The original decoder may make its one show transition while it
+         * reopens the car stream. Keep the WAL window invisible and its
+         * viewport clipped until the hold page is focused and IDR is ready. */
+        if(state == NBT_PREOPEN_OPENING){
+            hw_wal_visible(0);
+            if(preopen_masked && nbt_preopen_mask_refresh(state, t - last_mask)){
+                hw_wal_mask(1); last_mask = t;
+            }
+        }
         if(l != live || t - last_state >= 1000){ live = l; last_state = t; hw_text(HW_DIR "/state", l ? "state=running\n" : "state=stopped\n"); }
+        if(!l && request) unlink(F_PREOPEN);
         if(l && !asked){ asked = 1; send_key(12); }
-        if(g_hw_nudge && want && t - g_hw_video_ms > 2500 && t - nudged > 2500){ nudged = t; send_key(12); }
+        if(nbt_preopen_input_active(state)){
+            int retry = 0;
+            pthread_mutex_lock(&g_vm);
+            if(video_gate_retry(g_hw, g_video_paused, g_wait_key, t, g_video_key_ms, VIDEO_KEY_RETRY_MS)){
+                g_video_key_ms = t;
+                retry = 1;
+            }
+            pthread_mutex_unlock(&g_vm);
+            if(retry){ send_key(12); printf("hw: still waiting for a key frame, asked again\n"); fflush(stdout); }
+        }
+        if(g_hw_nudge && nbt_preopen_input_active(state) && !g_wait_key && t - g_hw_video_ms > 2500 && t - nudged > 2500){ nudged = t; send_key(12); }
         if(!l) asked = 0;
         if(access(HW_DIR "/keyframe", F_OK) == 0){ unlink(HW_DIR "/keyframe"); send_key(12);
             printf("hw: key frame asked for the decoder\n"); fflush(stdout); }
@@ -1160,7 +1308,12 @@ static void *hw_ctl_thread(void *){
             hw_evidence(); }
         if(stall_said && t - g_hw_idle_ms < 1000){ stall_said = 0;
             printf("hw: the decoder takes the stream again\n"); fflush(stdout); }
-        usleep(50000);
+        usleep(nbt_preopen_poll_us(state));
+    }
+    if(g_hw_wal_masked){
+        hw_wal_visible(0);
+        ftouch(HW_DIR "/hidden");
+        hw_wal_mask(0);
     }
     return 0;
 }
@@ -1203,6 +1356,14 @@ static void *hw_thread(void *){
         const int rc = system(cmd);
         printf("hw: decoder started rc=%d\n", rc); fflush(stdout);
     }
+    g_hw_wal = wal::WalHmiInterface::createPtr();
+    g_hw_wal_set_viewport = (hw_wal_viewport_fn)dlsym(RTLD_DEFAULT, "_ZN3wal15WalHmiInterface11setViewportEmmmmm");
+    g_hw_wal_reset_viewport = (hw_wal_unview_fn)dlsym(RTLD_DEFAULT, "_ZN3wal15WalHmiInterface13resetViewportEm");
+    printf("hw: WAL visibility handle %s; early hidden recreation %s\n",
+           g_hw_wal ? "ready" : "unavailable", g_hw_wal ? "available" : "disabled");
+    printf("hw: WAL viewport mask %s\n", hw_wal_mask_supported() ? "available" : "unavailable, visibility-only fallback");
+    if(hw_wal_mask_supported()) g_hw_wal_reset_viewport(g_hw_wal, WIN_ID);
+    fflush(stdout);
     g_vready = 1;
     int fd = -1;
     while(!g_quit && fd < 0){ fd = open(fifo, O_WRONLY | O_NONBLOCK); if(fd < 0) usleep(200000); }
@@ -1231,8 +1392,14 @@ static void *hw_thread(void *){
         }
         const unsigned long d = g_vdropped;
         pthread_mutex_unlock(&g_vm);
-        if(len) hw_write(vbuf, len);
-        if(d != dropped){ dropped = d; send_key(12); printf("hw: the decoder fell behind, %lu packets dropped, key frame asked\n", d); fflush(stdout); }
+        if(len && !g_video_paused) hw_write(vbuf, len);
+        if(d != dropped){
+            dropped = d;
+            const int ask = !g_video_paused;
+            if(ask) send_key(12);
+            printf("hw: the decoder fell behind, %lu packets dropped, %s\n", d, ask ? "key frame asked" : "video paused");
+            fflush(stdout);
+        }
     }
     if(have_ctl) pthread_join(ctl, 0);
     free(vbuf);
@@ -1640,7 +1807,7 @@ int main(int argc, char **argv){
     pthread_mutex_init(&g_lm, NULL); g_lm_ok = 1;
     if(lock_alive(LOCKF)){ printf("cpd is already running, this one exits\n"); fflush(stdout); return 0; }
     g_logfd = open(LOGFILE, O_WRONLY | O_CREAT | O_TRUNC, 0644);
-    printf("cpd start (pid %d, build " __DATE__ " " __TIME__ ")\n", (int)getpid()); fflush(stdout);
+    printf("cpd start (pid %d, build " __DATE__ " " __TIME__ ", preopen-v3)\n", (int)getpid()); fflush(stdout);
     signal(SIGINT, on_quit); signal(SIGTERM, on_quit); signal(SIGPIPE, SIG_IGN);
     signal(SIGSEGV, on_crash); signal(SIGBUS, on_crash); signal(SIGILL, on_crash); signal(SIGFPE, on_crash); signal(SIGABRT, on_crash);
     signal(SIGHUP, SIG_IGN);
@@ -1689,7 +1856,7 @@ int main(int argc, char **argv){
       argc = n; }
     amix_init(&g_mix);
     pthread_mutex_init(&g_am, NULL); pthread_mutex_init(&g_sm, NULL); pthread_mutex_init(&g_dm, NULL);
-    unlink(F_LIVE); unlink(F_LOADING); unlink(F_LEAVE); unlink(F_REHOLD); unlink(F_SHOW);
+    unlink(F_LIVE); unlink(F_LOADING); unlink(F_LEAVE); unlink(F_REHOLD); unlink(F_SHOW); unlink(F_PREOPEN);
     unlink(F_HMIKEY);
     g_night = access(F_NIGHT, F_OK) == 0;
     printf("light: %s theme at start\n", g_night ? "night" : "day"); fflush(stdout);
