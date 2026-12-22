@@ -29,6 +29,7 @@ extern "C" {
 #define USB_DESC_ENDPOINT 5
 #endif
 #include "amix.h"
+#include "callgain.h"
 #include "ares.h"
 #include "amic.h"
 #include "adapter.h"
@@ -211,6 +212,26 @@ static unsigned char g_ar2[ARING2];
 static unsigned g_aw2 = 0, g_ard2 = 0;
 static long long g_alt_last = 0;
 static AMix g_mix;
+#define F_CALLGAIN "/var/carplay_callgain"
+static CallGain g_call;
+static int callgain_save(void){
+    char b[32]; const int n = snprintf(b, sizeof b, "%.2f\n", g_call.gain);
+    int fd = open(F_CALLGAIN ".tmp", O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    if(fd < 0) return 0;
+    int ok = write(fd, b, n) == n;
+    if(close(fd) != 0) ok = 0;
+    if(ok && rename(F_CALLGAIN ".tmp", F_CALLGAIN) == 0) return 1;
+    unlink(F_CALLGAIN ".tmp");
+    return 0;
+}
+static void callgain_load(void){
+    char b[32]; int fd = open(F_CALLGAIN, O_RDONLY);
+    if(fd < 0) return;
+    const int n = read(fd, b, sizeof b - 1); close(fd);
+    float gain;
+    if(n > 0){ b[n] = 0; if(callgain_parse(b, &gain)){ callgain_set(&g_call, gain); return; } }
+    printf("call: invalid %s, keeping gain %.2fx\n", F_CALLGAIN, g_call.gain); fflush(stdout);
+}
 static void audio_mix(short *dst, unsigned frames, unsigned mainFrames){
     static short alt[AFRAMES * 2];
     static int prebuf = 1;
@@ -516,6 +537,7 @@ static void audio_feed(unsigned decodeType, unsigned audioType, unsigned char *p
     unsigned char *ring = alt ? g_ar2 : g_ar;
     const unsigned mask = (alt ? ARING2 : ARING) - 1;
     pthread_mutex_lock(&g_am);
+    if(alt) callgain_apply(&g_call, audioType, obuf[alt], outFrames * 2);
     unsigned *wp = alt ? &g_aw2 : &g_aw;
     unsigned freeb = mask + 1 - (*wp - (alt ? g_ard2 : g_ard));
     if((unsigned)outFrames*4 > freeb){ g_adrop++; pthread_mutex_unlock(&g_am); return; }
@@ -1496,6 +1518,14 @@ static int ad_command(const char *w){
     return 1;
 }
 static void run_cmd(const char *w){
+    if(!strncmp(w, "callgain=", 9)){
+        float gain;
+        if(!callgain_parse(w + 9, &gain)){ printf("call: rejected '%s' (use callgain=1.0..4.0)\n", w); fflush(stdout); return; }
+        pthread_mutex_lock(&g_am); callgain_set(&g_call, gain); pthread_mutex_unlock(&g_am);
+        const int saved = callgain_save();
+        printf("call: gain %.2fx (%s)\n", gain, saved ? "saved" : "SAVE FAILED"); fflush(stdout);
+        return;
+    }
     if(!strcmp(w, "sel")){ send_key(104); usleep(80000); send_key(105); printf("cmd: sel (104,105)\n"); fflush(stdout); return; }
     for(unsigned i = 0; i < sizeof(g_keys)/sizeof(g_keys[0]); i++)
         if(!strcmp(w, g_keys[i].name)){ send_key(g_keys[i].code); printf("cmd: %s (%u)\n", w, g_keys[i].code); fflush(stdout); return; }
@@ -1807,7 +1837,10 @@ int main(int argc, char **argv){
     pthread_mutex_init(&g_lm, NULL); g_lm_ok = 1;
     if(lock_alive(LOCKF)){ printf("cpd is already running, this one exits\n"); fflush(stdout); return 0; }
     g_logfd = open(LOGFILE, O_WRONLY | O_CREAT | O_TRUNC, 0644);
-    printf("cpd start (pid %d, build " __DATE__ " " __TIME__ ", preopen-v3)\n", (int)getpid()); fflush(stdout);
+    printf("cpd start (pid %d, build " __DATE__ " " __TIME__ ", preopen-v3-callgain-v1)\n", (int)getpid()); fflush(stdout);
+    callgain_init(&g_call, 1.0f);
+    callgain_load();
+    printf("call: configured gain %.2fx\n", g_call.gain); fflush(stdout);
     signal(SIGINT, on_quit); signal(SIGTERM, on_quit); signal(SIGPIPE, SIG_IGN);
     signal(SIGSEGV, on_crash); signal(SIGBUS, on_crash); signal(SIGILL, on_crash); signal(SIGFPE, on_crash); signal(SIGABRT, on_crash);
     signal(SIGHUP, SIG_IGN);
@@ -1829,6 +1862,14 @@ int main(int argc, char **argv){
           else if(!strncmp(argv[i], "msound=", 7)) g_msound = atoi(eq+1);
           else if(!strncmp(argv[i], "mic=", 4)) g_mic_mode = !strcmp(eq+1, "car") ? 1 : !strcmp(eq+1, "box") ? 2 : !strcmp(eq+1, "phone") ? 3 : 0;
           else if(!strncmp(argv[i], "micgain=", 8)) g_mic_gain = atoi(eq+1);
+          else if(!strncmp(argv[i], "callgain=", 9)){
+              float gain;
+              if(callgain_parse(eq+1, &gain)){
+                  callgain_set(&g_call, gain);
+                  const int saved = callgain_save();
+                  printf("call: gain %.2fx (%s)\n", gain, saved ? "saved" : "SAVE FAILED"); fflush(stdout);
+              } else printf("call: rejected '%s' (use callgain=1.0..4.0)\n", argv[i]); fflush(stdout);
+          }
           else if(!strncmp(argv[i], "hwday=", 6)) g_hw_value_day = atoi(eq+1);
           else if(!strncmp(argv[i], "hwnight=", 8)) g_hw_value_night = atoi(eq+1);
           else if(!strncmp(argv[i], "hwshow=", 7)) g_hw_show_s = atoi(eq+1);
@@ -1918,6 +1959,7 @@ int main(int argc, char **argv){
 
         unsigned my_gen = g_gen;
         avcodec_flush_buffers(ctx);
+        pthread_mutex_lock(&g_am); callgain_reset(&g_call); pthread_mutex_unlock(&g_am);
         pthread_mutex_lock(&g_vm); g_vqh = g_vqt; g_vdepth = 0; pthread_mutex_unlock(&g_vm);
         send_open(W, H, FPS);
         printf("dongle: open sent\n"); fflush(stdout);
@@ -1962,8 +2004,16 @@ int main(int argc, char **argv){
             } else if(type == 7 && r > 12){
                 unsigned decodeType = *(unsigned*)body, audioType = *(unsigned*)(body + 8);
                 int payload = r - 12;
-                if(payload == 1){ printf("audio: stream %u command %d\n", audioType, (int)body[12]); fflush(stdout);
-                    if(g_mic_mode == 1){ const int c = body[12];
+                if(payload == 1){
+                    const int c = body[12];
+                    pthread_mutex_lock(&g_am);
+                    const int callEvent = callgain_command(&g_call, audioType, c);
+                    const float callGain = g_call.gain;
+                    pthread_mutex_unlock(&g_am);
+                    printf("audio: stream %u command %d\n", audioType, c); fflush(stdout);
+                    if(callEvent){ printf("call: %s on stream %u, gain %.2fx\n", callEvent > 0 ? "start" : "stop", audioType, callGain); fflush(stdout); }
+                    if(c == 4 && audioType == 1){ printf("call: start ignored on music stream 1\n"); fflush(stdout); }
+                    if(g_mic_mode == 1){
                         if(c == 8 || c == 4) g_mic_want = 1; else if(c == 9 || c == 5) g_mic_want = 0; } }
                 else if(payload == 4) audio_volume(audioType, *(float*)(body + 4), *(float*)(body + 12));
                 else if(payload > 4) audio_feed(decodeType, audioType, body + 12, payload);
@@ -1972,11 +2022,12 @@ int main(int argc, char **argv){
             } else if(type == 2){
                 phone = 1; last_prog = time(NULL); g_ad_hold = 0;
                 ad_message(2, body, 0);
-                pthread_mutex_lock(&g_am); amix_init(&g_mix); pthread_mutex_unlock(&g_am);
+                pthread_mutex_lock(&g_am); amix_init(&g_mix); callgain_reset(&g_call); pthread_mutex_unlock(&g_am);
                 ftouch(F_LOADING);
                 printf("dongle: phone plugged (phoneType %u)\n", r >= 4 ? *(unsigned*)body : 0u); fflush(stdout);
             } else if(type == 4){
                 phone = 0; first_video = 0; g_hw_live = 0; g_mic_want = 0; last_prog = time(NULL); unlink(F_LIVE); unlink(F_LOADING);
+                pthread_mutex_lock(&g_am); callgain_reset(&g_call); pthread_mutex_unlock(&g_am);
                 ad_message(4, body, 0);
                 printf("dongle: phone unplugged\n"); fflush(stdout);
             } else if(type == 3){
@@ -2013,6 +2064,7 @@ int main(int argc, char **argv){
         }
 
         g_hw_live = 0; g_mic_want = 0; unlink(F_LIVE); unlink(F_LOADING);
+        pthread_mutex_lock(&g_am); callgain_reset(&g_call); pthread_mutex_unlock(&g_am);
         printf("dongle gone, ending session\n"); fflush(stdout);
         if(g_mme_detached) mme_route(1);
         session_hide();
