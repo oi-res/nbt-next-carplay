@@ -39,10 +39,11 @@ static inline void callgain_reset(CallGain *c){
     c->active = 0;
 }
 
-/* Dongle audio command 4 starts a call, 5 ends it. Stream 1 is music and is
- * deliberately never eligible, even if an adapter sends a malformed event. */
+/* Dongle audio command 4 starts a call, 5 ends it. AutoKit-8914 can send
+ * both music and calls on stream 1, so the stream number alone must never
+ * be treated as proof that PCM is speech. */
 static inline int callgain_command(CallGain *c, unsigned stream, unsigned command){
-    if(command == 4 && stream != 1){
+    if(command == 4){
         c->stream = stream;
         c->active = 1;
         return CALLGAIN_EVENT_START;
@@ -54,8 +55,11 @@ static inline int callgain_command(CallGain *c, unsigned stream, unsigned comman
     return CALLGAIN_EVENT_NONE;
 }
 
-static inline int callgain_wants(const CallGain *c, unsigned stream){
-    return c->active && stream != 1 && c->stream == stream && c->gain > 1.0f;
+/* The car trace showed call PCM as decodeType 5 (16 kHz mono), followed by
+ * music as decodeType 2 (44.1 kHz stereo) on the same stream 1. Restrict the
+ * boost to that observed telephony format and to the active call window. */
+static inline int callgain_wants(const CallGain *c, unsigned stream, unsigned decodeType, int channels){
+    return c->active && c->stream == stream && c->gain > 1.0f && decodeType == 5 && channels == 1;
 }
 
 static inline short callgain_sample(short sample, float gain){
@@ -63,8 +67,8 @@ static inline short callgain_sample(short sample, float gain){
     return v > 32767.0f ? (short)32767 : v < -32768.0f ? (short)-32768 : (short)v;
 }
 
-static inline void callgain_apply(CallGain *c, unsigned stream, short *pcm, int samples){
-    if(!callgain_wants(c, stream)) return;
+static inline void callgain_apply(CallGain *c, unsigned stream, unsigned decodeType, int channels, short *pcm, int samples){
+    if(!callgain_wants(c, stream, decodeType, channels)) return;
     for(int i = 0; i < samples; i++) pcm[i] = callgain_sample(pcm[i], c->gain);
 }
 

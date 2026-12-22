@@ -537,7 +537,7 @@ static void audio_feed(unsigned decodeType, unsigned audioType, unsigned char *p
     unsigned char *ring = alt ? g_ar2 : g_ar;
     const unsigned mask = (alt ? ARING2 : ARING) - 1;
     pthread_mutex_lock(&g_am);
-    if(alt) callgain_apply(&g_call, audioType, obuf[alt], outFrames * 2);
+    callgain_apply(&g_call, audioType, decodeType, ch, obuf[alt], outFrames * 2);
     unsigned *wp = alt ? &g_aw2 : &g_aw;
     unsigned freeb = mask + 1 - (*wp - (alt ? g_ard2 : g_ard));
     if((unsigned)outFrames*4 > freeb){ g_adrop++; pthread_mutex_unlock(&g_am); return; }
@@ -1837,7 +1837,7 @@ int main(int argc, char **argv){
     pthread_mutex_init(&g_lm, NULL); g_lm_ok = 1;
     if(lock_alive(LOCKF)){ printf("cpd is already running, this one exits\n"); fflush(stdout); return 0; }
     g_logfd = open(LOGFILE, O_WRONLY | O_CREAT | O_TRUNC, 0644);
-    printf("cpd start (pid %d, build " __DATE__ " " __TIME__ ", preopen-v3-callgain-v1)\n", (int)getpid()); fflush(stdout);
+    printf("cpd start (pid %d, build " __DATE__ " " __TIME__ ", preopen-v3-callgain-v2)\n", (int)getpid()); fflush(stdout);
     callgain_init(&g_call, 1.0f);
     callgain_load();
     printf("call: configured gain %.2fx\n", g_call.gain); fflush(stdout);
@@ -2012,7 +2012,6 @@ int main(int argc, char **argv){
                     pthread_mutex_unlock(&g_am);
                     printf("audio: stream %u command %d\n", audioType, c); fflush(stdout);
                     if(callEvent){ printf("call: %s on stream %u, gain %.2fx\n", callEvent > 0 ? "start" : "stop", audioType, callGain); fflush(stdout); }
-                    if(c == 4 && audioType == 1){ printf("call: start ignored on music stream 1\n"); fflush(stdout); }
                     if(g_mic_mode == 1){
                         if(c == 8 || c == 4) g_mic_want = 1; else if(c == 9 || c == 5) g_mic_want = 0; } }
                 else if(payload == 4) audio_volume(audioType, *(float*)(body + 4), *(float*)(body + 12));

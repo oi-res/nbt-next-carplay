@@ -12,22 +12,26 @@ int main(){
     callgain_init(&c, 1.0f);
     short pcm[4] = {1000, -1000, 0, 300};
 
-    callgain_apply(&c, 2, pcm, 4);
-    check(pcm[0] == 1000 && pcm[1] == -1000, "inactive call gain passes audio unchanged");
+    callgain_apply(&c, 2, 5, 1, pcm, 4);
+    check(pcm[0] == 1000 && pcm[1] == -1000, "inactive call gain passes telephony PCM unchanged");
 
     callgain_set(&c, 2.0f);
     check(callgain_command(&c, 2, 4) == CALLGAIN_EVENT_START && c.active && c.stream == 2,
-          "call start activates only its audio stream");
-    callgain_apply(&c, 1, pcm, 4);
-    check(pcm[0] == 1000 && pcm[1] == -1000, "music stream is never amplified");
-    callgain_apply(&c, 3, pcm, 4);
+          "call start activates its audio stream");
+    callgain_apply(&c, 1, 5, 1, pcm, 4);
+    check(pcm[0] == 1000 && pcm[1] == -1000, "another stream is unchanged");
+    callgain_apply(&c, 3, 5, 1, pcm, 4);
     check(pcm[0] == 1000 && pcm[1] == -1000, "navigation or Siri on another stream is unchanged");
-    callgain_apply(&c, 2, pcm, 4);
+    callgain_apply(&c, 2, 2, 2, pcm, 4);
+    check(pcm[0] == 1000 && pcm[1] == -1000, "stereo music format is unchanged during a call");
+    callgain_apply(&c, 2, 5, 2, pcm, 4);
+    check(pcm[0] == 1000 && pcm[1] == -1000, "decode type without the mono guard is unchanged");
+    callgain_apply(&c, 2, 5, 1, pcm, 4);
     check(pcm[0] == 2000 && pcm[1] == -2000 && pcm[2] == 0 && pcm[3] == 600,
-          "active call PCM is amplified");
+          "active 16 kHz mono call PCM is amplified");
 
     short loud[2] = {30000, -30000};
-    callgain_apply(&c, 2, loud, 2);
+    callgain_apply(&c, 2, 5, 1, loud, 2);
     check(loud[0] == 32767 && loud[1] == -32768, "amplified PCM saturates without overflow");
 
     check(callgain_command(&c, 3, 5) == CALLGAIN_EVENT_NONE && c.active,
@@ -35,19 +39,34 @@ int main(){
     check(callgain_command(&c, 2, 5) == CALLGAIN_EVENT_STOP && !c.active,
           "matching call stop disables amplification");
     pcm[0] = 1000; pcm[1] = -1000;
-    callgain_apply(&c, 2, pcm, 4);
-    check(pcm[0] == 1000 && pcm[1] == -1000, "audio returns to unity after the call");
+    callgain_apply(&c, 2, 5, 1, pcm, 4);
+    check(pcm[0] == 1000 && pcm[1] == -1000, "telephony PCM returns to unity after the call");
 
-    check(callgain_command(&c, 1, 4) == CALLGAIN_EVENT_NONE && !c.active,
-          "call start on the music stream is ignored");
+    /* Exact sequence from the AutoKit-8914 car log: commands 4/5 and call PCM
+     * use stream 1, music uses decodeType 2 before and after the call. */
+    check(callgain_command(&c, 1, 4) == CALLGAIN_EVENT_START && c.active && c.stream == 1,
+          "observed car call start on stream 1 is accepted");
+    callgain_apply(&c, 1, 2, 2, pcm, 4);
+    check(pcm[0] == 1000 && pcm[1] == -1000, "stream 1 stereo music stays unchanged during the call");
+    callgain_apply(&c, 1, 4, 2, pcm, 4);
+    check(pcm[0] == 1000 && pcm[1] == -1000, "stream 1 stereo prompts stay unchanged during the call");
+    callgain_apply(&c, 1, 5, 1, pcm, 4);
+    check(pcm[0] == 2000 && pcm[1] == -2000, "observed stream 1 call PCM is amplified");
+    check(callgain_command(&c, 1, 5) == CALLGAIN_EVENT_STOP && !c.active,
+          "observed car call stop on stream 1 is accepted");
+    pcm[0] = 1000; pcm[1] = -1000;
+    callgain_apply(&c, 1, 5, 1, pcm, 4);
+    check(pcm[0] == 1000 && pcm[1] == -1000, "stream 1 mono audio after the call is unchanged");
+    callgain_apply(&c, 1, 2, 2, pcm, 4);
+    check(pcm[0] == 1000 && pcm[1] == -1000, "stream 1 music after the call is unchanged");
 
     callgain_command(&c, 2, 4);
     callgain_command(&c, 3, 4);
     check(c.active && c.stream == 3, "a newer call start moves the active stream");
     pcm[0] = 1000;
-    callgain_apply(&c, 2, pcm, 1);
+    callgain_apply(&c, 2, 5, 1, pcm, 1);
     check(pcm[0] == 1000, "previous call stream is no longer amplified");
-    callgain_apply(&c, 3, pcm, 1);
+    callgain_apply(&c, 3, 5, 1, pcm, 1);
     check(pcm[0] == 2000, "new call stream is amplified");
 
     callgain_reset(&c);
