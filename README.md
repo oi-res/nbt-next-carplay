@@ -28,6 +28,7 @@ The HMI plugin adds the "CarPlay" entry to the Multimedia menu, keeps the BMW me
 - CarPlay at 1280x480 and 30 frames per second on the factory display.
 - Control with the iDrive controller (turn, push, tilt), the BACK, MEDIA, TEL and MENU keys and the steering wheel roller.
 - Sound through the car speakers with the head unit volume (down to zero). Navigation prompts lower the music, phone notification sounds are mixed in.
+- Optional incoming-call gain (`callgain=1.0..4.0`) applies only between dongle call start/stop events to the observed 16 kHz mono telephony PCM on the marked stream and is saved across restarts; stereo music and prompts stay unchanged even when they share stream 1.
 - Day and night picture: the headlights decide, and the phone gets the theme when it connects.
 - CarPlay yields to the rear camera and the parking view and returns by itself.
 - Adapter page in the CarPlay menu: adapter name, the connected phone, saved phones (tap one to connect it), disconnect, pairing a new phone with a PIN, microphone choice (adapter, phone, car microphone), factory reset.

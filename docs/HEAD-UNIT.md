@@ -38,12 +38,19 @@
 | `/var/carplay_f6` | Audio as a main source: connection F6, input `input_stereo_1`, no silent track. Wins over `carplay_noasrc`. The source is taken when CarPlay comes on screen and again after a key CarPlay keeps |
 | `/var/carplay_hw` | Not needed any more, the hardware path is the default (`hw=0` on the command line turns it off, a missing `nbt_decoder` or `/var/carplay_hwfail` means software drawing). Video through the head unit's own H.264 decoder: the daemon starts `/fs/sda0/carplay/nbt_decoder` once per start of the head unit and pipes the stream to it. No rear camera detection in this mode; the plugin hides CarPlay for the parking view |
 | `/var/carplay_hwfail` | Written by the daemon when the decoder stops reading; while it exists the daemon draws in software |
+| `/var/carplay_callgain` | Saved incoming-call gain, `1.0` to `4.0`; written by the `callgain=` command. Missing means `1.0` (unchanged audio) |
 
 The lifecycle journal and the exact guard behavior are described in [PLUGIN-GUARD.md](PLUGIN-GUARD.md).
 
 ## Commands
 
 All commands run on the owner's Mac.
+
+Set incoming-call gain to 2.0 (about +6 dB), immediately and persistently. Run this on the head unit; use `callgain=1.0` to return to the original level:
+
+```
+echo callgain=2.0 > /dev/shmem/cpd.cmd
+```
 
 Stop the daemon:
 

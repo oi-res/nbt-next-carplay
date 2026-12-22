@@ -53,6 +53,8 @@ daemon_test() {
     "$OUT/preopen_policy_test"
     g++ -O1 -Wall -o "$OUT/amix_test" "$ROOT/daemon/test/amix_test.cpp"
     "$OUT/amix_test"
+    g++ -O1 -Wall -Wextra -o "$OUT/callgain_test" "$ROOT/daemon/test/callgain_test.cpp"
+    "$OUT/callgain_test"
     g++ -O2 -Wall -o "$OUT/ares_test" "$ROOT/daemon/test/ares_test.cpp"
     "$OUT/ares_test"
     g++ -O2 -Wall -o "$OUT/amic_test" "$ROOT/daemon/test/amic_test.cpp"
