@@ -92,7 +92,7 @@ const unsigned kMdlMic=745, kMdlName=750, kMdlActive=751, kMdlPin=752, kMdlDev=7
 const unsigned kCmpFirst=800, kCmpCount=60;
 const unsigned kCmpName=800, kCmpActive=803, kCmpNone=804, kCmpDisconnect=805, kCmpSaved=807, kCmpDev=810, kCmpMicCar=833, kCmpPairName=840, kCmpPin=841;
 const int kDevs=8;
-const char* const kBuildId="preopen-v2-2026.12.19";
+const char* const kBuildId="fps60-test1-2026.12.23";
 #ifdef NBT_GUARD_TEST
 const unsigned kProofSeconds=2, kCpdStableSeconds=3;
 #else
@@ -213,7 +213,7 @@ int launchCpd() {
     inh.pgroup=SPAWN_NEWPGROUP;
     sigfillset(&inh.sigdefault);
     sigemptyset(&inh.sigmask);
-    char* argv[]={(char*)bin,(char*)"1280",(char*)"480",(char*)"30",(char*)"cam=1052",0};
+    char* argv[]={(char*)bin,(char*)"1280",(char*)"480",(char*)"60",(char*)"cam=1052",0};
     char* envp[]={(char*)"PATH=/bin:/usr/bin:/sbin:/usr/sbin:/opt/sys/bin",(char*)"LD_LIBRARY_PATH=/fs/sda0/lib:/opt/sys/lib",0};
     pid_t pid=spawn(bin,3,fdmap,&inh,argv,envp);
     close(nul);close(log);
