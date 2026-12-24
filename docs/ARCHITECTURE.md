@@ -42,7 +42,9 @@ Two parts run on the head unit: the daemon `cpd` and the HMI plugin `libNbtCarPl
 - iDrive controller: FBlock 0xE5, instance 1, operation 0xC.
   - Function 0xC10, rotation: `[3..4]` position, big endian, clockwise counts up.
   - Function 0xC20, buttons: `[3]` state (0 released, 1 pressed, 2 held), `[4]` tilt (1 up, 2 right, 4 down, 8 left), `[5]` group (0x00 keys, 0x1D tilt, 0x1E push), `[6]` key bit: 0x01 MENU, 0x02 BACK, 0x04 OPTION, 0x08 COM, 0x10 MEDIA, 0x20 NAV, 0x40 MAP.
-- Steering wheel roller: FBlock 0x15, instance 2, function 0xC30, one byte. It is an endless encoder without a detent counter: 0x7e and below while turned down, 0x81 and above while turned up, 0x7f / 0x80 neutral. The daemon repeats the skip every 400 ms while it is held.
+- Steering wheel roller: FBlock 0x15, instance 2, function 0xC30, one byte. It is an endless encoder without a detent counter: 0x7e and below selects next, 0x80 and above selects previous, and 0x7f is neutral. The first status after daemon startup is only a baseline and never changes the track. The daemon repeats the skip every 400 ms while the roller is held.
+- Radio/CD panel skip buttons: FBlock 0x15, instance 0x0C, function 0xC07, operation Status 0xC. Data 0x02 selects next, 0x01 selects previous and 0x00 is release. Only a new press edge sends a dongle command; duplicates and another press without release are ignored.
+- RADIO (hard-key slot 3) sets factory-radio mode, cancels the delayed CarPlay audio-route request and sends dongle command 202 (pause). In this mode roller, iDrive and panel next/previous commands are not sent to CarPlay, and returning from camera/PDC/menu does not reacquire the CarPlay audio route. MEDIA (slot 4) clears the mode, sends 203 and schedules the normal route request; phone and dongle session resets clear it too.
 
 ## Plugin (`plugin/`)
 
