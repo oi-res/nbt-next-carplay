@@ -35,6 +35,7 @@ extern "C" {
 #include "adapter.h"
 #include "video_gate.h"
 #include "preopen_policy.h"
+#include "track_policy.h"
 #define MAGIC 0x55aa55aaUL
 
 #include <stdarg.h>
@@ -197,6 +198,7 @@ static volatile long long g_alast = 0;
 static volatile int g_ar_built = 0;
 static volatile long long g_ar_want = 0;
 static int g_grab = 0;
+static volatile int g_radio_mode = 0;
 static int aroute(int build);
 static void hmi_menu(void);
 static unsigned char g_ar[ARING];
@@ -1541,7 +1543,11 @@ static void *cmd_thread(void *){
         {
             int want = access(F_HOLD, F_OK) == 0;
             if(want != g_grab){ g_grab = want;
-                if(want){ g_ar_want = now_us(); session_show(); } else session_hide();
+                if(want){
+                    if(g_radio_mode){ g_ar_want = 0; printf("radio: CarPlay shown, factory audio kept\n"); }
+                    else g_ar_want = now_us();
+                    session_show();
+                } else session_hide();
                 printf("hold: iDrive %s the hold page -> CarPlay %s\n", want ? "is on" : "left", want ? "shown" : "hidden"); fflush(stdout); }
         }
         {
@@ -1568,6 +1574,7 @@ static int  g_knob_inv = 0;
 static int  g_wifi5g   = 1;
 static int  g_mfl_inv  = 0;
 static int  g_mfl_dir  = 0;
+static int  g_mfl_seen = 0;
 static long g_mfl_t    = 0;
 typedef void (*kfn_v)(void*);  typedef int  (*kfn_add)(void*, void*);
 typedef void (*kfn_cli)(void*, const char*, const char*, int, int);  typedef void (*kfn_set)(void*, unsigned);
@@ -1596,8 +1603,8 @@ static void knob_tilt(unsigned dir){
     switch(dir){
         case 1: send_key(113); break;
         case 4: send_key(114); break;
-        case 2: fstamp(F_REHOLD); send_key(204); break;
-        case 8: fstamp(F_REHOLD); send_key(205); break;
+        case 2: fstamp(F_REHOLD); if(!g_radio_mode) send_key(204); break;
+        case 8: fstamp(F_REHOLD); if(!g_radio_mode) send_key(205); break;
         default: break;
     }
 }
@@ -1611,11 +1618,13 @@ static void knob_hardkey(int slot, int down){
         case 1: fstamp(F_REHOLD); send_key(200); break;
         case 2: fstamp(F_REHOLD); break;
         case 0: ftouch(F_LEAVE); break;
-        case 4: fstamp(F_REHOLD); send_key(203); break;
+        case 3: fstamp(F_REHOLD); g_radio_mode = 1; g_ar_want = 0; send_key(202);
+            printf("radio: CarPlay music paused, audio regrab cancelled\n"); fflush(stdout); break;
+        case 4: fstamp(F_REHOLD); g_radio_mode = 0; send_key(203); break;
         case 6: fstamp(F_REHOLD); send_key(5); break;
         default: fstamp(F_REHOLD); break;
     }
-    if(slot == 3 || slot == 4) g_ar_want = now_us() + 1200000;
+    if(slot == 4) g_ar_want = now_us() + 1200000;
 }
 static volatile unsigned g_ccs_src = 0, g_ccs_dst = 0, g_ccs_counter = 0, g_ccs_known = 0, g_hmi_src = 0, g_hmi_dst = 0;
 static volatile unsigned g_own_c1 = 0x100, g_own_c2 = 0x100; static volatile long g_own_until = 0;
@@ -1624,12 +1633,23 @@ static void knob_feed(const unsigned char *pl, unsigned ln){
     uint8_t fb = pl[16], inst = pl[17], op = pl[20]; uint16_t fkt = k_le16(pl+18);
     uint32_t dlen = k_le32(pl+28); const unsigned char *d = pl+32;
     if(ln < 32+dlen) dlen = ln-32;
+    /* Radio panel skip keys: 15/0C C07, 02 next, 01 previous, 00 released. */
+    if(fb == 0x15 && inst == 0x0C && op == 0xC && fkt == 0xC07 && dlen >= 1){
+        static unsigned char last = 0;
+        const int direction = panel_track_edge(d[0], &last);
+        if(direction && g_grab && !g_radio_mode){
+            const unsigned code = direction > 0 ? 204 : 205;
+            send_key(code);
+            printf("panel: %s track (%u)\n", direction > 0 ? "next" : "previous", code); fflush(stdout);
+        }
+        return;
+    }
     if(fb == 0x15 && inst == 0x02 && op == 0xC && fkt == 0xC30 && dlen >= 1){
-        long now = k_now(); int v = d[0], zone = 0;
-        if(v <= 0x7e) zone = 1; else if(v >= 0x81) zone = -1;
+        long now = k_now(); int v = d[0], zone = mfl_track_zone(d[0]);
+        if(!g_mfl_seen){ g_mfl_seen = 1; printf("mfl: initial value 0x%02x ignored\n", v); fflush(stdout); return; }
         if(zone != 0){
             if(zone != g_mfl_dir || now - g_mfl_t >= 400){
-                if(g_grab){ unsigned next = g_mfl_inv ? 205 : 204, prev = g_mfl_inv ? 204 : 205;
+                if(g_grab && !g_radio_mode){ unsigned next = g_mfl_inv ? 205 : 204, prev = g_mfl_inv ? 204 : 205;
                     send_key(zone > 0 ? next : prev);
                     printf("mfl: wheel value 0x%02x -> %s track (%u)\n", v, zone > 0 ? "next" : "previous", zone > 0 ? next : prev); fflush(stdout); }
                 g_mfl_dir = zone; g_mfl_t = now;
@@ -1837,7 +1857,7 @@ int main(int argc, char **argv){
     pthread_mutex_init(&g_lm, NULL); g_lm_ok = 1;
     if(lock_alive(LOCKF)){ printf("cpd is already running, this one exits\n"); fflush(stdout); return 0; }
     g_logfd = open(LOGFILE, O_WRONLY | O_CREAT | O_TRUNC, 0644);
-    printf("cpd start (pid %d, build " __DATE__ " " __TIME__ ", preopen-v3-callgain-v2)\n", (int)getpid()); fflush(stdout);
+    printf("cpd start (pid %d, build " __DATE__ " " __TIME__ ", preopen-v3-callgain-v2-radiopause-v2-trackkeys-v1)\n", (int)getpid()); fflush(stdout);
     callgain_init(&g_call, 1.0f);
     callgain_load();
     printf("call: configured gain %.2fx\n", g_call.gain); fflush(stdout);
@@ -2019,13 +2039,13 @@ int main(int argc, char **argv){
             } else if(type == 170){
                 send_msg(170, NULL, 0);
             } else if(type == 2){
-                phone = 1; last_prog = time(NULL); g_ad_hold = 0;
+                phone = 1; last_prog = time(NULL); g_ad_hold = 0; g_radio_mode = 0;
                 ad_message(2, body, 0);
                 pthread_mutex_lock(&g_am); amix_init(&g_mix); callgain_reset(&g_call); pthread_mutex_unlock(&g_am);
                 ftouch(F_LOADING);
                 printf("dongle: phone plugged (phoneType %u)\n", r >= 4 ? *(unsigned*)body : 0u); fflush(stdout);
             } else if(type == 4){
-                phone = 0; first_video = 0; g_hw_live = 0; g_mic_want = 0; last_prog = time(NULL); unlink(F_LIVE); unlink(F_LOADING);
+                phone = 0; first_video = 0; g_hw_live = 0; g_mic_want = 0; g_radio_mode = 0; last_prog = time(NULL); unlink(F_LIVE); unlink(F_LOADING);
                 pthread_mutex_lock(&g_am); callgain_reset(&g_call); pthread_mutex_unlock(&g_am);
                 ad_message(4, body, 0);
                 printf("dongle: phone unplugged\n"); fflush(stdout);
@@ -2062,7 +2082,7 @@ int main(int argc, char **argv){
             }
         }
 
-        g_hw_live = 0; g_mic_want = 0; unlink(F_LIVE); unlink(F_LOADING);
+        g_hw_live = 0; g_mic_want = 0; g_radio_mode = 0; unlink(F_LIVE); unlink(F_LOADING);
         pthread_mutex_lock(&g_am); callgain_reset(&g_call); pthread_mutex_unlock(&g_am);
         printf("dongle gone, ending session\n"); fflush(stdout);
         if(g_mme_detached) mme_route(1);

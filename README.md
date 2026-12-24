@@ -25,8 +25,8 @@ The HMI plugin adds the "CarPlay" entry to the Multimedia menu, keeps the BMW me
 
 ## Features
 
-- CarPlay at 1280x480 and 30 frames per second on the factory display.
-- Control with the iDrive controller (turn, push, tilt), the BACK, MEDIA, TEL and MENU keys and the steering wheel roller.
+- CarPlay at 1280x480 on the factory display; the plugin requests 60 fps from the adapter (the achieved rate depends on the adapter, phone and connection).
+- Control with the iDrive controller (turn, push, tilt), the BACK, RADIO, MEDIA, TEL and MENU keys, the steering wheel roller and the next/previous buttons beside the CD drive.
 - Sound through the car speakers with the head unit volume (down to zero). Navigation prompts lower the music, phone notification sounds are mixed in.
 - Optional incoming-call gain (`callgain=1.0..4.0`) applies only between dongle call start/stop events to the observed 16 kHz mono telephony PCM on the marked stream and is saved across restarts; stereo music and prompts stay unchanged even when they share stream 1.
 - Day and night picture: the headlights decide, and the phone gets the theme when it connects.
@@ -44,11 +44,13 @@ The HMI plugin adds the "CarPlay" entry to the Multimedia menu, keeps the BMW me
 | Tilt up, down | Up, down |
 | Tilt right, left | Next, previous track |
 | BACK | CarPlay home |
-| OPTION, RADIO, NAV | Nothing; CarPlay stays on screen |
-| MEDIA | Play / pause |
+| OPTION, NAV | Nothing; CarPlay stays on screen |
+| RADIO | Pause CarPlay music and keep the factory radio playing |
+| MEDIA | Return from radio mode and play / pause CarPlay |
 | TEL | Siri |
 | MENU | Leave to the BMW menu (the only key that leaves) |
-| Steering wheel roller | Next / previous track |
+| Steering wheel roller | One down nudge: next track; one up nudge: previous track |
+| Next / previous beside the CD drive | Next / previous CarPlay track; while the factory radio is active these controls and the roller operate only the radio |
 
 CarPlay is opened from Multimedia > CarPlay > Open CarPlay. It also comes up by itself when the phone connects, after the rear camera and after the parking view.
 
